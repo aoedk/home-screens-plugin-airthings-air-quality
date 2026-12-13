@@ -3,6 +3,13 @@
 // read your Airthings devices from the Airthings Consumer API.
 //
 //   Home Screens proxy ──http://127.0.0.1:8788──▶ airthings-relay ──https──▶ Airthings cloud
+//                                                        └──Bluetooth LE──▶ Wave Plus / Wave Mini
+//
+// Bluetooth (optional, ble.mjs): without an Airthings Hub the cloud only has
+// what the phone app last synced. The relay can also read the devices within
+// Bluetooth range of the Pi itself; a fresh Bluetooth reading replaces the
+// cloud reading for that device, and the cloud stays the source for names,
+// mold, battery and devices out of range.
 //
 // Why: the Airthings API needs an OAuth token from a client-credentials login
 // (Basic auth with base64("id:secret")). The Home Screens proxy can only paste
@@ -24,9 +31,14 @@
 //   SENSOR_CACHE_SECONDS  default 60
 //   AIRTHINGS_AUTH_URL    default https://accounts-api.airthings.com/v1/token
 //   AIRTHINGS_API_URL     default https://consumer-api.airthings.com/v1
+//   BLE_ENABLED           default false; true reads devices over Bluetooth
+//   BLE_ADAPTER           default hci0
+//   BLE_INTERVAL_SECONDS  default 300 (how often to read over Bluetooth)
+//   BLE_MAX_AGE_SECONDS   default 1200 (older Bluetooth readings are ignored)
 
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { BleReader, mergeReadings, openBluez } from './ble.mjs';
 
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const DEVICE_CACHE_MS = 60 * 60 * 1000;
@@ -75,6 +87,7 @@ class Account {
     this.devices = null;
     this.sensors = null;
     this.inflight = null;
+    this.lastGood = null;
   }
 
   async login() {
@@ -153,11 +166,12 @@ class Account {
       }
     }
 
-    return {
+    this.lastGood = {
       fetchedAt: new Date(this.sensors.at).toISOString(),
       devices: this.devices.list.map(({ serialNumber, name, type, home, sensors }) => ({ serialNumber, name, type, home, sensors })),
       sensors: this.sensors.list,
     };
+    return this.lastGood;
   }
 }
 
@@ -171,13 +185,18 @@ function sendJson(res, status, obj, relayError = false) {
   res.end(body);
 }
 
-export function createRelay(cfg) {
+export function createRelay(cfg, { ble = null } = {}) {
   const accounts = new Map();
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://relay.local');
 
-    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, clients: accounts.size });
+    if (url.pathname === '/health') {
+      const bluetooth = ble
+        ? { ...ble.status, readings: ble.list().map(({ serialNumber, at, rssi }) => ({ serialNumber, at: new Date(at).toISOString(), rssi })) }
+        : 'off';
+      return sendJson(res, 200, { ok: true, clients: accounts.size, bluetooth });
+    }
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Only GET is allowed', kind: 'upstream' }, true);
     if (url.pathname !== '/v1/snapshot') return sendJson(res, 404, { error: 'Path not allowed by airthings-relay', kind: 'upstream' }, true);
 
@@ -196,15 +215,22 @@ export function createRelay(cfg) {
       accounts.set(key, acct);
     }
 
+    let snap;
     try {
-      sendJson(res, 200, await acct.snapshot());
+      snap = await acct.snapshot();
     } catch (e) {
       const status = e instanceof UpstreamError ? e.status : 502;
       const kind = e instanceof UpstreamError ? e.kind : 'upstream';
       log(`Airthings error (${kind}):`, e?.message || e);
       if (kind === 'auth') accounts.delete(key);
-      sendJson(res, status, { error: e?.message || String(e), kind }, true);
+      // Cloud down or rate limited: Bluetooth readings on top of the last
+      // good cloud answer still beat an error.
+      if (kind === 'auth' || !ble || !acct.lastGood || !ble.list().length) {
+        return sendJson(res, status, { error: e?.message || String(e), kind }, true);
+      }
+      snap = { ...acct.lastGood, cloudError: e?.message || String(e) };
     }
+    sendJson(res, 200, ble ? mergeReadings(snap, ble.list(), cfg.bleMaxAgeMs) : snap);
   });
 }
 
@@ -212,7 +238,12 @@ export function readConfig(env = process.env) {
   const listenHost = (env.LISTEN_HOST || '127.0.0.1').trim();
   const listenPort = Number(env.LISTEN_PORT || 8788);
   const sensorCacheSeconds = Number(env.SENSOR_CACHE_SECONDS || 60);
+  const seconds = (v, def, min) => Math.max(min, Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : def) * 1000;
   return {
+    bleEnabled: /^(1|true|yes|on)$/i.test((env.BLE_ENABLED || '').trim()),
+    bleAdapter: (env.BLE_ADAPTER || 'hci0').trim(),
+    bleIntervalMs: seconds(env.BLE_INTERVAL_SECONDS, 300, 60),
+    bleMaxAgeMs: seconds(env.BLE_MAX_AGE_SECONDS, 1200, 60),
     listenHost,
     listenPort,
     sensorCacheMs: Math.max(30, Number.isFinite(sensorCacheSeconds) ? sensorCacheSeconds : 60) * 1000,
@@ -226,7 +257,12 @@ export function readConfig(env = process.env) {
 const isMain = import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('airthings-relay.mjs');
 if (isMain) {
   const cfg = readConfig();
-  createRelay(cfg).listen(cfg.listenPort, cfg.listenHost, () => {
-    log(`airthings-relay listening on http://${cfg.listenHost}:${cfg.listenPort} → ${cfg.apiUrl}`);
+  let ble = null;
+  if (cfg.bleEnabled) {
+    ble = new BleReader({ open: () => openBluez(cfg.bleAdapter), intervalMs: cfg.bleIntervalMs, log });
+    ble.start();
+  }
+  createRelay(cfg, { ble }).listen(cfg.listenPort, cfg.listenHost, () => {
+    log(`airthings-relay listening on http://${cfg.listenHost}:${cfg.listenPort} → ${cfg.apiUrl}${ble ? `, Bluetooth on ${cfg.bleAdapter} every ${cfg.bleIntervalMs / 1000} s` : ''}`);
   });
 }

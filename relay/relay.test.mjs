@@ -118,3 +118,49 @@ describe('airthings-relay', () => {
     srv.close();
   });
 });
+
+describe('airthings-relay with Bluetooth', () => {
+  const fakeBle = (readings) => ({ list: () => readings, status: { lastRunAt: null, lastError: null, seen: [] } });
+
+  async function startWithBle(ble, env = {}) {
+    const cfg = readConfig({ AIRTHINGS_AUTH_URL: `${base}/token`, AIRTHINGS_API_URL: `${base}/v1`, ...env });
+    const srv = createRelay(cfg, { ble });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    return { srv, port: srv.address().port, cfg };
+  }
+
+  it('replaces cloud readings with fresher Bluetooth readings', async () => {
+    const ble = fakeBle([{ serialNumber: '2930000001', at: Date.now(), sensors: [{ sensorType: 'radonShortTermAvg', value: 77, unit: 'bq' }], rssi: -50 }]);
+    const { srv, port } = await startWithBle(ble);
+    const r = await get(port, '/v1/snapshot', 'id-1', 'secret-1');
+    expect(r.status).toBe(200);
+    expect(r.body.sensors[0]).toMatchObject({ serialNumber: '2930000001', source: 'bluetooth' });
+    expect(r.body.sensors[0].sensors[0].value).toBe(77);
+    const h = await get(port, '/health');
+    expect(h.body.bluetooth.readings[0]).toMatchObject({ serialNumber: '2930000001', rssi: -50 });
+    srv.close();
+  });
+
+  it('serves the last cloud answer plus Bluetooth when the cloud fails', async () => {
+    const ble = fakeBle([{ serialNumber: '2930000001', at: Date.now(), sensors: [{ sensorType: 'co2', value: 500, unit: 'ppm' }] }]);
+    const { srv, port, cfg } = await startWithBle(ble, { SENSOR_CACHE_SECONDS: '30' });
+    expect((await get(port, '/v1/snapshot', 'id-1', 'secret-1')).status).toBe(200);
+    // Make the cache stale and the cloud unreachable.
+    cfg.sensorCacheMs = -1;
+    cfg.apiUrl = 'http://127.0.0.1:1/v1';
+    const r = await get(port, '/v1/snapshot', 'id-1', 'secret-1');
+    expect(r.status).toBe(200);
+    expect(r.body.cloudError).toMatch(/Cannot reach Airthings/);
+    expect(r.body.devices).toEqual(DEVICES);
+    expect(r.body.sensors[0].source).toBe('bluetooth');
+    srv.close();
+  });
+
+  it('reads Bluetooth settings', () => {
+    expect(readConfig({}).bleEnabled).toBe(false);
+    const c = readConfig({ BLE_ENABLED: 'true', BLE_INTERVAL_SECONDS: '120' });
+    expect(c.bleEnabled).toBe(true);
+    expect(c.bleIntervalMs).toBe(120_000);
+    expect(c.bleAdapter).toBe('hci0');
+  });
+});

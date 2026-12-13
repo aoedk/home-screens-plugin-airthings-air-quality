@@ -6,11 +6,14 @@
   "scripts": {
     "dev": "vite build && (vite build --watch & npx -y serve@latest . -l 5173 --cors --no-clipboard)",
     "build": "vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "vendor:dbus": "esbuild relay/vendor/dbus-next.entry.js --bundle --platform=node --format=esm --target=node18 --external:usocket --external:x11 --minify --legal-comments=eof --banner:js=\"// dbus-next (MIT, github.com/dbusjs/node-dbus-next) bundled for airthings-relay. Rebuild: npm run vendor:dbus\nimport{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --outfile=relay/vendor/dbus-next.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "dbus-next": "^0.10.2",
+    "esbuild": "^0.28.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^5.7.0",

@@ -10,17 +10,34 @@ Translations: English and Danish (dansk).
 
 ```
 Display ─▶ Home Screens proxy (hub) ─▶ airthings-relay (127.0.0.1:8788) ─▶ Airthings Consumer API (cloud)
+                                                │
+                                                └─ Bluetooth LE ─▶ Wave Plus / Wave Mini within range of the Pi
 ```
 
 The Airthings API needs an OAuth login (client credentials, Basic auth with base64 of "id:secret"). The Home Screens proxy can only paste a secret into a header as it is, so it cannot do that login. The bundled relay does it, keeps the token in memory, and returns devices and latest readings in one call.
 
-The relay stores no secrets. It receives the client ID and secret from the Home Screens proxy on every request and only allows reading. It is a single dependency-free Node.js file, run as a hardened systemd service.
+The relay stores no secrets. It receives the client ID and secret from the Home Screens proxy on every request and only allows reading. It is plain Node.js with no npm install needed (the one D-Bus library it uses for Bluetooth is vendored in `relay/vendor/`), run as a hardened systemd service.
 
 ### Without an Airthings Hub
 
 Wave Plus and Wave Mini talk Bluetooth only. Without a hub, Airthings' cloud gets new readings only when the Airthings app on a phone is near the devices and syncs. The plugin therefore shows the age of every reading, dims rooms whose data is older than the "stale" limit (default 3 hours), and says "No update since …" when all rooms are stale. Opening the app at home is enough to refresh.
 
 Radon from the Wave Plus is a short-term average (24 h), so it moves slowly anyway.
+
+### Bluetooth: fresh readings without a hub
+
+If the Pi has Bluetooth (Pi 3, 4, 5, Zero W), the relay can read the devices itself. Every 5 minutes it scans briefly, connects to each Airthings device in range (no pairing), reads its sensors and disconnects. A Bluetooth reading replaces the cloud reading for that device when it is newer. The cloud is still used for room names, mold risk, battery, and devices out of range (about 10 m indoors), and the relay keeps serving Bluetooth readings on top of the last cloud answer if the cloud is down.
+
+Supported over Bluetooth: Wave Plus (radon, CO₂, VOC, temperature, humidity, pressure) and Wave Mini (VOC, temperature, humidity, pressure).
+
+The installer turns this on by itself when it finds a Bluetooth adapter. Bluetooth must be on and the bluetooth service running:
+
+```bash
+sudo rfkill unblock bluetooth
+sudo systemctl enable --now bluetooth
+```
+
+`curl -s http://127.0.0.1:8788/health` shows which devices the last scan found, their signal strength and any errors. Settings in `/etc/airthings-relay.env`: `BLE_ENABLED`, `BLE_INTERVAL_SECONDS` (default 300), `BLE_MAX_AGE_SECONDS` (default 1200), `BLE_ADAPTER` (default hci0).
 
 ## 1. Create an Airthings API client
 
@@ -104,7 +121,7 @@ If readings cannot be fetched, `status` becomes `problem` and the other keys are
 | "Is airthings-relay running on the Pi, and are the client ID and secret saved in the plugin?" | The relay is not running (`systemctl status airthings-relay`), or a secret is not saved |
 | "Airthings rejected the client ID or secret" | Wrong ID/secret, or the API client was deleted |
 | "Airthings rate limit reached" | Raise the refresh interval |
-| "No update since …" | Normal without a hub. Open the Airthings app near the devices |
+| "No update since …" | Normal without a hub or Bluetooth. Open the Airthings app near the devices, or check `/health` for Bluetooth errors |
 
 Relay logs: `journalctl -u airthings-relay -f`
 
@@ -112,7 +129,8 @@ Relay logs: `journalctl -u airthings-relay -f`
 
 ```bash
 npm ci
-npm test          # data layer, translations, and the relay against a fake Airthings API
+npm test          # data layer, translations, the relay against a fake Airthings API, and the Bluetooth decoders
+npm run vendor:dbus   # rebuild relay/vendor/dbus-next.mjs
 npm run build     # dist/bundle.js
 npm run dev       # serve for the editor's Developer tab
 ```

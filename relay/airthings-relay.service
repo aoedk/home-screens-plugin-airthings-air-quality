@@ -9,8 +9,11 @@ ExecStart=/usr/bin/env node /opt/airthings-relay/airthings-relay.mjs
 Restart=always
 RestartSec=5
 
-# Runs as a throwaway unprivileged user with a read-only system.
-DynamicUser=yes
+# Runs as an unprivileged system user (created by install-relay.sh) with a
+# read-only system. The user is in the "bluetooth" group, which lets it talk
+# to BlueZ over D-Bus (AF_UNIX) when BLE_ENABLED=true.
+User=airthings-relay
+Group=airthings-relay
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -19,10 +22,10 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-# AF_UNIX for name lookups via systemd-resolved
+# AF_UNIX for name lookups (systemd-resolved) and BlueZ over D-Bus
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 LockPersonality=yes
-MemoryMax=64M
+MemoryMax=96M
 
 [Install]
 WantedBy=multi-user.target
