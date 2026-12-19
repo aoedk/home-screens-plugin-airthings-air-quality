@@ -72,11 +72,13 @@ The card follows the units chosen in Home Screens' settings. With imperial units
 | `plugin:airthings-air-quality:status` | `good` / `fair` / `poor` / `problem` |
 | `plugin:airthings-air-quality:any_poor` | `true` / `false` |
 | `plugin:airthings-air-quality:poor_count` | `0`, `1`, `2` … |
-| `plugin:airthings-air-quality:poor_names` | e.g. `Kælder, Stue` |
+| `plugin:airthings-air-quality:poor_names` | e.g. `Basement, Living room` |
 | `plugin:airthings-air-quality:any_stale` | `true` / `false` |
 | `plugin:airthings-air-quality:latest` | time of the newest reading (ISO) |
 | `plugin:airthings-air-quality:device.<serial>` | `good` / `fair` / `poor` (pick by name in the editor) |
 | `plugin:airthings-air-quality:device.<serial>.<reading>` | the value, e.g. `21.4` (pick by name in the editor) |
+
+The values are the same in every language; the editor shows them as listed here.
 
 Example: a Text module with a red background and the text `Poor air: {plugin:airthings-air-quality:poor_names}`, with the condition `any_poor = true`.
 
