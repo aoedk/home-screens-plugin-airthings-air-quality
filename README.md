@@ -53,13 +53,17 @@ Upgrading from 1.0: the relay is no longer used. After updating the plugin, pres
 
 | Reading | Good | Fair | Poor |
 |---|---|---|---|
-| Radon (Bq/m³) | < 100 | 100–149 | ≥ 150 |
+| Radon (Bq/m³) | < 100 (2.7 pCi/L) | 100–149 | ≥ 150 (4 pCi/L) |
 | CO₂ (ppm) | < 800 | 800–999 | ≥ 1000 |
 | VOC (ppb) | < 250 | 250–1999 | ≥ 2000 |
 | Humidity (%) | 30–59 | 25–29, 60–69 | < 25, ≥ 70 |
-| Temperature (°C) | 18–25 | otherwise | – |
+| Temperature (°C) | 18–25 (64–77 °F) | otherwise | – |
 | Mold risk (0–10) | 0–2 | 3–4 | ≥ 5 |
 | PM2.5 / PM1 (µg/m³) | < 10 | 10–24 | ≥ 25 |
+
+### Units
+
+The card follows the units chosen in Home Screens' settings. With imperial units, radon is shown in pCi/L, temperature in °F and pressure in inHg; the other readings are written the same way everywhere. The ratings do not change.
 
 ## 3. Conditions
 
@@ -75,6 +79,8 @@ Upgrading from 1.0: the relay is no longer used. After updating the plugin, pres
 | `plugin:airthings-air-quality:device.<serial>.<reading>` | the value, e.g. `21.4` (pick by name in the editor) |
 
 Example: a Text module with a red background and the text `Poor air: {plugin:airthings-air-quality:poor_names}`, with the condition `any_poor = true`.
+
+The per-reading values are in the units the card shows, so on a hub set to imperial units a radon condition compares against pCi/L and a temperature condition against °F.
 
 If readings cannot be fetched, `status` becomes `problem` and the other keys are cleared.
 

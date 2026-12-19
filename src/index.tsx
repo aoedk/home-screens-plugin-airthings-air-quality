@@ -14,7 +14,10 @@ import {
   type DeviceLevel,
   type Reading,
   type ReadingType,
-  DECIMALS,
+  decimalsOf,
+  displayValue,
+  hostUnits,
+  stateValue,
   DEFAULT_READINGS,
   READING_TYPES,
   STATIC_STATE_KEYS,
@@ -274,8 +277,9 @@ export default function AirthingsAirQuality({ config, style }: PluginComponentPr
 
 function ReadingCell({ r, compact }: { r: Reading; compact: boolean }) {
   const color = r.level && r.level !== 'good' ? COLOR[r.level] : undefined;
-  const value = formatValue(r.value, DECIMALS[r.type]);
-  const unit = unitOf(r.type);
+  const units = hostUnits();
+  const value = formatValue(displayValue(r.type, r.value, units), decimalsOf(r.type, units));
+  const unit = unitOf(r.type, units);
   if (compact) {
     return (
       <span style={{ whiteSpace: 'nowrap', color }}>
@@ -396,7 +400,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
       try {
         const snap = await getSnapshot({ pollSeconds, staleMinutes }, pollSeconds * 1000 - 250);
         if (cancelled) return;
-        const values = computeState(snap.devices, Date.now(), staleMinutes);
+        const values = computeState(snap.devices, Date.now(), staleMinutes, hostUnits());
         for (const key of demandedKeys) {
           const v = values[key];
           if (v !== undefined) sdk()?.publishState?.(PLUGIN_ID, key, v);
@@ -479,6 +483,7 @@ export const searchStateKeys: SearchStateKeys = async (query, { limit, settings 
     const s = readSettings(settings);
     const snap = await getSnapshot(s, 30000);
     const group = tr('groupDevices');
+    const units = hostUnits();
     for (const d of sortDevices(snap.devices)) {
       results.push({
         key: PREFIX + deviceStateKey(d.serial),
@@ -492,10 +497,10 @@ export const searchStateKeys: SearchStateKeys = async (query, { limit, settings 
         results.push({
           key: PREFIX + deviceStateKey(d.serial, r.type),
           label: `${d.name}: ${tr(r.type)}`,
-          unit: unitOf(r.type),
+          unit: unitOf(r.type, units),
           group,
           valueType: 'numeric',
-          currentValue: String(Math.round(r.value * 10) / 10),
+          currentValue: stateValue(r.type, r.value, units),
         });
       }
     }
