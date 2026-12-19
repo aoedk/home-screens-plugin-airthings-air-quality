@@ -8,6 +8,10 @@ import {
   summarize,
   overallLevel,
   computeState,
+  unitOf,
+  decimalsOf,
+  displayValue,
+  hostUnits,
   readSettings,
   getSnapshot,
   toEpochMs,
@@ -82,6 +86,42 @@ describe('rating', () => {
   });
 });
 
+describe('units', () => {
+  it('keeps metric labels and values unless the hub is imperial', () => {
+    expect(unitOf('radonShortTermAvg')).toBe('Bq/m³');
+    expect(unitOf('temp', 'metric')).toBe('°C');
+    expect(displayValue('temp', 21.4)).toBe(21.4);
+    expect(decimalsOf('temp')).toBe(1);
+  });
+
+  it('shows pCi/L, °F and inHg on an imperial hub', () => {
+    expect(unitOf('radonShortTermAvg', 'imperial')).toBe('pCi/L');
+    expect(displayValue('radonShortTermAvg', 148, 'imperial')).toBeCloseTo(4, 5);
+    expect(decimalsOf('radonShortTermAvg', 'imperial')).toBe(1);
+    expect(unitOf('temp', 'imperial')).toBe('°F');
+    expect(displayValue('temp', 20, 'imperial')).toBe(68);
+    expect(unitOf('pressure', 'imperial')).toBe('inHg');
+    expect(displayValue('pressure', 1013.25, 'imperial')).toBeCloseTo(29.92, 2);
+    expect(decimalsOf('pressure', 'imperial')).toBe(2);
+  });
+
+  it('leaves the readings the US writes the same way alone', () => {
+    for (const t of ['co2', 'voc', 'pm25', 'pm1', 'humidity', 'mold'] as const) {
+      expect(unitOf(t, 'imperial')).toBe(unitOf(t, 'metric'));
+      expect(displayValue(t, 42, 'imperial')).toBe(42);
+    }
+  });
+
+  it('reads the choice from the hub and falls back to metric', () => {
+    (globalThis as any).window = { __HS_SDK__: { getHostSettings: () => ({ units: 'imperial' }) } };
+    expect(hostUnits()).toBe('imperial');
+    (globalThis as any).window = { __HS_SDK__: {} };
+    expect(hostUnits()).toBe('metric');
+    (globalThis as any).window = {};
+    expect(hostUnits()).toBe('metric');
+  });
+});
+
 describe('normalizeSnapshot', () => {
   const list = normalizeSnapshot(payload);
 
@@ -144,6 +184,16 @@ describe('selection and summary', () => {
     expect(st['device.2930000001.radonShortTermAvg']).toBe('162');
     expect(st['device.2920000002.temp']).toBe('21.4');
     expect(computeState([], NOW, 180).status).toBe('problem');
+  });
+
+  it('publishes radon, temperature and pressure in US units on an imperial hub', () => {
+    const st = computeState(list, NOW, 180, 'imperial');
+    expect(st['device.2930000001.radonShortTermAvg']).toBe('4.4'); // 162 Bq/m³
+    expect(st['device.2930000001.temp']).toBe('63'); // 17.2 °C
+    expect(st['device.2930000001.pressure']).toBe('29.9'); // 1012.4 hPa
+    expect(st['device.2930000001.co2']).toBe('640');
+    // The rating still comes from the metric reading.
+    expect(st[deviceStateKey('2930000001')]).toBe('poor');
   });
 
   it('reads settings with sane limits', () => {

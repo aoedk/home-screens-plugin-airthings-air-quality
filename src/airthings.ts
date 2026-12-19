@@ -42,6 +42,18 @@ export interface Device {
 
 // ─── Rating (Airthings' own thresholds) ──────────────────────────────────────
 
+/** The hub's own choice (Settings > Units). Readings are fetched, kept and
+ *  rated in metric; only what is shown and published follows this. */
+export type Units = 'metric' | 'imperial';
+
+export function hostUnits(): Units {
+  try {
+    return window.__HS_SDK__?.getHostSettings?.().units === 'imperial' ? 'imperial' : 'metric';
+  } catch {
+    return 'metric';
+  }
+}
+
 const UNITS: Record<ReadingType, string> = {
   radonShortTermAvg: 'Bq/m³',
   co2: 'ppm',
@@ -54,14 +66,38 @@ const UNITS: Record<ReadingType, string> = {
   mold: '/10',
 };
 
-export function unitOf(t: ReadingType): string {
-  return UNITS[t];
+/** The three readings the US writes differently: pCi/L, °F and inHg. */
+const IMPERIAL: Partial<Record<ReadingType, { unit: string; decimals: number; convert: (v: number) => number }>> = {
+  radonShortTermAvg: { unit: 'pCi/L', decimals: 1, convert: (bq) => bq / 37 },
+  temp: { unit: '°F', decimals: 0, convert: (c) => (c * 9) / 5 + 32 },
+  pressure: { unit: 'inHg', decimals: 2, convert: (hpa) => hpa * 0.0295299830714 },
+};
+
+export function unitOf(t: ReadingType, units: Units = 'metric'): string {
+  return (units === 'imperial' && IMPERIAL[t]?.unit) || UNITS[t];
 }
 
 /** Decimals shown for each reading. */
-export const DECIMALS: Record<ReadingType, number> = {
+const DECIMALS: Record<ReadingType, number> = {
   radonShortTermAvg: 0, co2: 0, voc: 0, pm25: 0, pm1: 0, temp: 1, humidity: 0, pressure: 0, mold: 0,
 };
+
+export function decimalsOf(t: ReadingType, units: Units = 'metric'): number {
+  const imperial = units === 'imperial' ? IMPERIAL[t] : undefined;
+  return imperial ? imperial.decimals : DECIMALS[t];
+}
+
+/** A metric reading in the units the hub shows. */
+export function displayValue(t: ReadingType, value: number, units: Units = 'metric'): number {
+  const imperial = units === 'imperial' ? IMPERIAL[t] : undefined;
+  return imperial ? imperial.convert(value) : value;
+}
+
+/** The number a condition compares against: the shown value, to at least one decimal. */
+export function stateValue(t: ReadingType, value: number, units: Units = 'metric'): string {
+  const scale = 10 ** Math.max(1, decimalsOf(t, units));
+  return String(Math.round(displayValue(t, value, units) * scale) / scale);
+}
 
 export function rate(type: ReadingType, v: number): Level | null {
   switch (type) {
@@ -280,7 +316,7 @@ export function deviceStateKey(serial: string, reading?: ReadingType): string {
 }
 
 /** Every key this plugin can publish, computed from one snapshot. */
-export function computeState(all: Device[], now: number, staleMinutes: number): Record<string, string> {
+export function computeState(all: Device[], now: number, staleMinutes: number, units: Units = 'metric'): Record<string, string> {
   const sum = summarize(all, now, staleMinutes);
   let names = sum.poor.map((d) => d.name).join(', ');
   if (names.length > 1000) names = names.slice(0, 997) + '...';
@@ -294,7 +330,7 @@ export function computeState(all: Device[], now: number, staleMinutes: number): 
   };
   for (const d of all) {
     out[deviceStateKey(d.serial)] = d.level;
-    for (const r of d.readings) out[deviceStateKey(d.serial, r.type)] = String(Math.round(r.value * 10) / 10);
+    for (const r of d.readings) out[deviceStateKey(d.serial, r.type)] = stateValue(r.type, r.value, units);
   }
   return out;
 }
