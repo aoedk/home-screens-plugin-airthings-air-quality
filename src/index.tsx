@@ -444,19 +444,17 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
 
 const PREFIX = `plugin:${PLUGIN_ID}:`;
 
+// Condition values are shown as the plain English values the plugin
+// publishes (good, true, …), the same in every language, so a condition reads
+// exactly like the value it compares against and like the README.
+const option = (value: string) => ({ value, label: value });
+
 function levelOptions() {
-  return [
-    { value: 'good', label: tr('good') },
-    { value: 'fair', label: tr('fair') },
-    { value: 'poor', label: tr('poor') },
-  ];
+  return ['good', 'fair', 'poor'].map(option);
 }
 
 function staticDescriptors(): StateKeyDescriptor[] {
-  const boolOpts = [
-    { value: 'true', label: tr('yes') },
-    { value: 'false', label: tr('no') },
-  ];
+  const boolOpts = ['true', 'false'].map(option);
   const g = tr('groupSummary');
   const map: Record<(typeof STATIC_STATE_KEYS)[number], StateKeyDescriptor> = {
     status: {
@@ -464,7 +462,7 @@ function staticDescriptors(): StateKeyDescriptor[] {
       label: tr('keyStatus'),
       group: g,
       valueType: 'enum',
-      valueOptions: [...levelOptions(), { value: 'problem', label: tr('unknown') }],
+      valueOptions: [...levelOptions(), option('problem')],
     },
     any_poor: { key: PREFIX + 'any_poor', label: tr('keyAnyPoor'), group: g, valueType: 'enum', valueOptions: boolOpts },
     poor_count: { key: PREFIX + 'poor_count', label: tr('keyPoorCount'), group: g, valueType: 'numeric' },
