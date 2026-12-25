@@ -223,6 +223,21 @@ export function normalizeSnapshot(payload: unknown): Device[] {
 export interface PluginSettings {
   pollSeconds: number;
   staleMinutes: number;
+  /** Optional airthings-ble on the home network, e.g. http://192.168.1.20:8788. Empty = off. */
+  bluetoothUrl: string;
+}
+
+/** Accepts an http(s) base URL; anything else turns the Bluetooth source off. */
+export function cleanBluetoothUrl(v: unknown): string {
+  if (typeof v !== 'string') return '';
+  const t = v.trim().replace(/\/+$/, '');
+  if (!t) return '';
+  try {
+    const u = new URL(t);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? t : '';
+  } catch {
+    return '';
+  }
 }
 
 export function readSettings(raw: Record<string, unknown> | undefined | null): PluginSettings {
@@ -231,7 +246,7 @@ export function readSettings(raw: Record<string, unknown> | undefined | null): P
   const poll = Number.isFinite(pollRaw) && pollRaw > 0 ? Math.max(MIN_POLL_SECONDS, pollRaw) : DEFAULT_POLL_SECONDS;
   const staleRaw = Number(r.staleMinutes);
   const stale = Number.isFinite(staleRaw) && staleRaw > 0 ? staleRaw : DEFAULT_STALE_MINUTES;
-  return { pollSeconds: poll, staleMinutes: stale };
+  return { pollSeconds: poll, staleMinutes: stale, bluetoothUrl: cleanBluetoothUrl(r.bluetoothUrl) };
 }
 
 export function getSettings(): PluginSettings {
@@ -353,12 +368,20 @@ export interface Snapshot {
 let last: Snapshot | null = null;
 let inflight: Promise<Snapshot> | null = null;
 let accountId: string | null = null;
+/** The last good cloud answer, so Bluetooth readings can still be shown while the cloud is down. */
+let lastCloud: CloudData | null = null;
+
+interface CloudData {
+  devices: unknown;
+  sensors: unknown[];
+}
 
 /** Exposed for tests. */
 export function _resetCache(): void {
   last = null;
   inflight = null;
   accountId = null;
+  lastCloud = null;
 }
 
 export function lastSnapshot(): Snapshot | null {
@@ -422,7 +445,7 @@ async function apiGet(path: string, cacheTtlMs: number): Promise<unknown> {
   }
 }
 
-async function doFetch(settings: PluginSettings): Promise<Snapshot> {
+async function fetchCloud(settings: PluginSettings): Promise<CloudData> {
   if (!accountId) {
     const a = (await apiGet('/accounts', SLOW_CACHE_MS)) as { accounts?: Array<{ id?: unknown }> } | null;
     const id = a?.accounts?.[0]?.id;
@@ -444,9 +467,95 @@ async function doFetch(settings: PluginSettings): Promise<Snapshot> {
     if (!s?.hasNext) break;
   }
 
+  return { devices: d?.devices, sensors };
+}
+
+// ─── Bluetooth (optional) ────────────────────────────────────────────────────
+
+/** Bluetooth readings older than this are ignored. */
+export const BLUETOOTH_MAX_AGE_MS = 20 * 60 * 1000;
+
+interface BluetoothReading {
+  serialNumber: string;
+  recorded: string;
+  sensors: unknown[];
+}
+
+/** Readings from airthings-ble. Never throws: without them the card just uses the cloud. */
+async function fetchBluetooth(settings: PluginSettings): Promise<BluetoothReading[]> {
+  const sdk = window.__HS_SDK__;
+  if (!settings.bluetoothUrl || !sdk?.pluginFetch) return [];
+  try {
+    const res = await sdk.pluginFetch(PLUGIN_ID, {
+      url: settings.bluetoothUrl + '/v1/readings',
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cacheTtlMs: 30_000,
+    });
+    if (!res.ok) return [];
+    const j = (await res.json()) as { readings?: unknown };
+    if (!Array.isArray(j?.readings)) return [];
+    return j.readings.filter(
+      (r): r is BluetoothReading =>
+        !!r && typeof r === 'object' && typeof (r as BluetoothReading).serialNumber === 'string' &&
+        typeof (r as BluetoothReading).recorded === 'string' && Array.isArray((r as BluetoothReading).sensors),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Lays fresh Bluetooth readings over the cloud readings. A Bluetooth reading
+ * wins for a device when it is newer; readings Bluetooth cannot give (mold,
+ * battery, …) keep their cloud value.
+ */
+export function mergeBluetooth(cloud: CloudData, bt: BluetoothReading[], now: number, maxAgeMs = BLUETOOTH_MAX_AGE_MS): CloudData {
+  const fresh = new Map<string, { at: number; r: BluetoothReading }>();
+  for (const r of bt) {
+    const at = toEpochMs(r.recorded);
+    if (at != null && now - at <= maxAgeMs) fresh.set(r.serialNumber, { at, r });
+  }
+  if (!fresh.size) return cloud;
+
+  const seen = new Set<string>();
+  const sensors = cloud.sensors.map((raw) => {
+    const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const serial = typeof s.serialNumber === 'string' ? s.serialNumber : '';
+    const f = fresh.get(serial);
+    if (!f) return raw;
+    seen.add(serial);
+    const cloudAt = toEpochMs(s.recorded);
+    if (cloudAt != null && cloudAt >= f.at) return raw;
+    const byType = new Map<unknown, unknown>();
+    for (const x of Array.isArray(s.sensors) ? s.sensors : []) byType.set((x as { sensorType?: unknown })?.sensorType, x);
+    for (const x of f.r.sensors) byType.set((x as { sensorType?: unknown })?.sensorType, x);
+    return { ...s, recorded: f.r.recorded, sensors: [...byType.values()] };
+  });
+  for (const [serial, f] of fresh) {
+    if (!seen.has(serial)) sensors.push({ serialNumber: serial, recorded: f.r.recorded, sensors: f.r.sensors });
+  }
+  return { devices: cloud.devices, sensors };
+}
+
+async function doFetch(settings: PluginSettings): Promise<Snapshot> {
+  const btPromise = fetchBluetooth(settings);
+  let cloud: CloudData;
+  try {
+    cloud = await fetchCloud(settings);
+    lastCloud = cloud;
+  } catch (e) {
+    // Cloud down or rate limited: fresh Bluetooth readings on top of the last
+    // good cloud answer still beat an error. A sign-in problem is always shown.
+    const bt = await btPromise;
+    if (!lastCloud || !bt.length || (e instanceof FetchError && e.kind === 'auth')) throw e;
+    cloud = lastCloud;
+  }
+  const merged = mergeBluetooth(cloud, await btPromise, Date.now());
+
   let devices: Device[];
   try {
-    devices = normalizeSnapshot({ devices: d?.devices, sensors });
+    devices = normalizeSnapshot(merged);
   } catch (e) {
     throw new FetchError(e instanceof Error ? e.message : 'unexpected response', 'format');
   }

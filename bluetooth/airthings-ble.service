@@ -1,0 +1,34 @@
+[Unit]
+Description=Airthings Bluetooth reader for Home Screens (airthings-ble)
+After=network-online.target bluetooth.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/airthings-ble.env
+# Home Screens' installer and updater disable and mask bluetooth.service.
+# Undo that before every start (the "+" runs this one line as root).
+ExecStartPre=+/bin/sh -c 'systemctl unmask bluetooth.service; rfkill unblock bluetooth; systemctl start bluetooth.service; sleep 2'
+ExecStart=/usr/bin/env node /opt/airthings-ble/airthings-ble.mjs
+Restart=always
+RestartSec=30
+
+# Unprivileged user (created by install.sh); the bluetooth group lets it use
+# BlueZ over D-Bus. Read-only system otherwise.
+User=airthings-ble
+Group=airthings-ble
+SupplementaryGroups=bluetooth
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_UNIX for BlueZ over D-Bus
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target
