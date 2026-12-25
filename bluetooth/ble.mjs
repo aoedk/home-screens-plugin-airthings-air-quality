@@ -75,6 +75,7 @@ const timeout = (ms, what) =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${ms / 1000} s`)), ms).unref?.());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const withTimeout = (p, ms, what) => Promise.race([p, timeout(ms, what)]);
+const CALL_TIMEOUT_MS = 30_000;
 /** D-Bus errors carry a name (type) and a text; plain errors a message. */
 const errText = (e) => (e?.type ? `${e.type}${e.text ? `: ${e.text}` : ''}` : e?.message || String(e));
 
@@ -91,12 +92,14 @@ export async function openBluez(adapterName) {
   broken.catch(() => {});
   bus.on('error', (e) => failed(e));
   const adapterPath = `/org/bluez/${adapterName}`;
+  // A call that gets no answer would otherwise never settle and stop every
+  // later read, so each one also gives up after CALL_TIMEOUT_MS.
+  const guard = (p, what) => Promise.race([p, broken, timeout(CALL_TIMEOUT_MS, `D-Bus ${what}`)]);
   const iface = async (path, name) => {
-    const obj = await Promise.race([bus.getProxyObject('org.bluez', path), broken]);
+    const obj = await guard(bus.getProxyObject('org.bluez', path), `introspect ${path}`);
     const i = obj.getInterface(name);
-    // Wrap every method so it also rejects when the bus breaks.
     return new Proxy(i, {
-      get: (t, k) => (typeof t[k] === 'function' ? (...a) => Promise.race([t[k](...a), broken]) : t[k]),
+      get: (t, k) => (typeof t[k] === 'function' ? (...a) => guard(t[k](...a), `${name}.${String(k)}`) : t[k]),
     });
   };
   const unwrap = (props) => Object.fromEntries(Object.entries(props || {}).map(([k, v]) => [k, v?.value]));
