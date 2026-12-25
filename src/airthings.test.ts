@@ -22,6 +22,7 @@ import {
   SLOW_CACHE_MS,
   mergeBluetooth,
   cleanBluetoothUrl,
+  bluetoothMaxAgeMs,
 } from './airthings';
 
 // Shapes follow the Airthings Consumer API (GET /devices and /sensors?unit=metric),
@@ -199,12 +200,14 @@ describe('selection and summary', () => {
   });
 
   it('reads settings with sane limits', () => {
-    expect(readSettings({})).toEqual({ pollSeconds: 300, staleMinutes: 180, bluetoothUrl: '' });
-    expect(readSettings({ pollSeconds: 5, staleMinutes: 30, bluetoothUrl: ' http://192.168.6.44:8788/ ' })).toEqual({
+    expect(readSettings({})).toEqual({ pollSeconds: 300, staleMinutes: 180, bluetoothUrl: '', bluetoothMinutes: 5 });
+    expect(readSettings({ pollSeconds: 5, staleMinutes: 30, bluetoothUrl: ' http://192.168.6.44:8788/ ', bluetoothMinutes: 999 })).toEqual({
       pollSeconds: 60,
       staleMinutes: 30,
       bluetoothUrl: 'http://192.168.6.44:8788',
+      bluetoothMinutes: 240,
     });
+    expect(readSettings({ bluetoothMinutes: 2 }).bluetoothMinutes).toBe(5);
   });
 
   it('accepts only an http(s) Bluetooth address', () => {
@@ -240,7 +243,7 @@ function airthings(opts: { url: string }): Response {
 
 describe('getSnapshot', () => {
   beforeEach(() => _resetCache());
-  const settings = { pollSeconds: 300, staleMinutes: 180, bluetoothUrl: '' };
+  const settings = { pollSeconds: 300, staleMinutes: 180, bluetoothUrl: '', bluetoothMinutes: 5 };
 
   it('asks Airthings for the account, the devices and every page of readings', async () => {
     const f = sdk(async (opts) => airthings(opts));
@@ -305,7 +308,8 @@ describe('getSnapshot', () => {
 describe('Bluetooth source', () => {
   beforeEach(() => _resetCache());
   const BT = 'http://192.168.6.44:8788';
-  const settings = { pollSeconds: 300, staleMinutes: 180, bluetoothUrl: BT };
+  const settings = { pollSeconds: 300, staleMinutes: 180, bluetoothUrl: BT, bluetoothMinutes: 60 };
+  const READINGS = BT + '/v1/readings?interval=3600';
   const fresh = () => new Date(Date.now() - 60_000).toISOString();
 
   it('lays newer Bluetooth readings over the cloud and keeps what Bluetooth cannot read', () => {
@@ -332,13 +336,21 @@ describe('Bluetooth source', () => {
 
   it('fetches the Bluetooth readings beside the cloud', async () => {
     const f = sdk(async (opts) =>
-      opts.url === BT + '/v1/readings'
+      opts.url === READINGS
         ? json({ readings: [{ serialNumber: '2920000003', recorded: fresh(), sensors: [{ sensorType: 'voc', value: 7, unit: 'ppb' }] }] })
         : airthings(opts),
     );
     const snap = await getSnapshot(settings, 0);
     expect(snap.devices.find((d) => d.name === 'Soveværelse')?.readings.find((r) => r.type === 'voc')?.value).toBe(7);
-    expect(f.mock.calls.some((c) => c[1].url === BT + '/v1/readings')).toBe(true);
+    expect(f.mock.calls.some((c) => c[1].url === READINGS)).toBe(true);
+  });
+
+  it('keeps a reading for two missed reads at the chosen interval', () => {
+    const now = Date.parse('2026-12-11T13:00:00Z');
+    const r = [{ serialNumber: '2920000003', recorded: '2026-12-11T11:00:00Z', sensors: [{ sensorType: 'temp', value: 30, unit: 'c' }] }];
+    const at = (min: number) => normalizeSnapshot(mergeBluetooth({ devices, sensors }, r, now, bluetoothMaxAgeMs(min)))[2].readings.find((x) => x.type === 'temp')?.value;
+    expect(at(5)).toBe(19); // 2 h old at a 5-minute interval: ignored
+    expect(at(60)).toBe(30); // 2 h old at a 1-hour interval: used
   });
 
   it('ignores an unreachable Bluetooth source', async () => {
@@ -350,7 +362,7 @@ describe('Bluetooth source', () => {
   it('shows Bluetooth readings on the last cloud answer while the cloud is down, but never hides a sign-in problem', async () => {
     let cloudDown: Response | null = null;
     sdk(async (opts) => {
-      if (opts.url === BT + '/v1/readings') {
+      if (opts.url === READINGS) {
         return json({ readings: [{ serialNumber: '2920000002', recorded: fresh(), sensors: [{ sensorType: 'voc', value: 11, unit: 'ppb' }] }] });
       }
       return cloudDown ? cloudDown.clone() : airthings(opts);

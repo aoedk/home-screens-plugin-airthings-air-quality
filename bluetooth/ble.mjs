@@ -186,17 +186,33 @@ export class BleReader {
   }
 
   start() {
-    const loop = async () => {
-      await this.runOnce();
-      this.timer = setTimeout(loop, this.intervalMs);
-      this.timer.unref?.();
-    };
-    this.timer = setTimeout(loop, 1000);
-    this.timer.unref?.();
+    this.#schedule(1000);
   }
 
   stop() {
     clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  #schedule(ms) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(async () => {
+      await this.runOnce();
+      this.#schedule(this.intervalMs);
+    }, Math.max(0, ms));
+    this.timer.unref?.();
+  }
+
+  /**
+   * Changes how often the monitors are read. The next read moves to the last
+   * read plus the new interval (right away if that has passed).
+   * @returns true when the interval changed
+   */
+  setIntervalMs(ms) {
+    if (!Number.isFinite(ms) || ms <= 0 || ms === this.intervalMs) return false;
+    this.intervalMs = ms;
+    if (this.timer && !this.running) this.#schedule((this.lastRunEndAt ?? Date.now()) + ms - Date.now());
+    return true;
   }
 
   async runOnce() {
@@ -245,6 +261,7 @@ export class BleReader {
       // adapter: let systemd restart us, which starts bluetooth.service again.
       if (/ServiceUnknown|UnknownObject|ENOENT|ECONNREFUSED/.test(msg)) this.onBluezMissing(msg);
     } finally {
+      this.lastRunEndAt = Date.now();
       try {
         bz?.close();
       } catch {
