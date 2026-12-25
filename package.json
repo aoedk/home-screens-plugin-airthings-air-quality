@@ -1,6 +1,6 @@
 {
   "name": "hs-airthings-air-quality",
-  "version": "1.4.0",
+  "version": "1.3.0",
   "description": "Home Screens plugin: Airthings air quality (radon, CO\u2082, VOC, temperature, humidity)",
   "license": "MIT",
   "scripts": {
