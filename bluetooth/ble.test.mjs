@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   BleReader, decodeWaveMini, decodeWavePlus, serialFromManufacturerData,
   WAVE_MINI_UUID, WAVE_PLUS_UUID, MANUFACTURER_ID,
@@ -120,6 +120,25 @@ describe('BleReader', () => {
     await r.runOnce();
     expect(fb.log).not.toContain('connect /org/bluez/hci0/dev_2');
     expect(r.status.seen.find((s) => s.address === 'BB').error).toMatch(/not advertising.*after 2 attempts/);
+  });
+
+  it('moves the next read when the interval changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const fb = fakeBluez();
+      const r = new BleReader({ open: fb.open, intervalMs: 4 * 3600_000, scanMs: 1, retryDelayMs: 1 });
+      const spy = vi.spyOn(r, 'runOnce');
+      r.start();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(r.setIntervalMs(5 * 60_000)).toBe(true);
+      expect(r.setIntervalMs(5 * 60_000)).toBe(false);
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 1000);
+      expect(spy).toHaveBeenCalledTimes(2);
+      r.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports missing BlueZ without throwing, and asks for a restart', async () => {

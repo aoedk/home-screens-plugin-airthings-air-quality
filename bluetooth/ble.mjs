@@ -75,6 +75,7 @@ const timeout = (ms, what) =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${ms / 1000} s`)), ms).unref?.());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const withTimeout = (p, ms, what) => Promise.race([p, timeout(ms, what)]);
+const CALL_TIMEOUT_MS = 30_000;
 /** D-Bus errors carry a name (type) and a text; plain errors a message. */
 const errText = (e) => (e?.type ? `${e.type}${e.text ? `: ${e.text}` : ''}` : e?.message || String(e));
 
@@ -91,12 +92,14 @@ export async function openBluez(adapterName) {
   broken.catch(() => {});
   bus.on('error', (e) => failed(e));
   const adapterPath = `/org/bluez/${adapterName}`;
+  // A call that gets no answer would otherwise never settle and stop every
+  // later read, so each one also gives up after CALL_TIMEOUT_MS.
+  const guard = (p, what) => Promise.race([p, broken, timeout(CALL_TIMEOUT_MS, `D-Bus ${what}`)]);
   const iface = async (path, name) => {
-    const obj = await Promise.race([bus.getProxyObject('org.bluez', path), broken]);
+    const obj = await guard(bus.getProxyObject('org.bluez', path), `introspect ${path}`);
     const i = obj.getInterface(name);
-    // Wrap every method so it also rejects when the bus breaks.
     return new Proxy(i, {
-      get: (t, k) => (typeof t[k] === 'function' ? (...a) => Promise.race([t[k](...a), broken]) : t[k]),
+      get: (t, k) => (typeof t[k] === 'function' ? (...a) => guard(t[k](...a), `${name}.${String(k)}`) : t[k]),
     });
   };
   const unwrap = (props) => Object.fromEntries(Object.entries(props || {}).map(([k, v]) => [k, v?.value]));
@@ -186,17 +189,33 @@ export class BleReader {
   }
 
   start() {
-    const loop = async () => {
-      await this.runOnce();
-      this.timer = setTimeout(loop, this.intervalMs);
-      this.timer.unref?.();
-    };
-    this.timer = setTimeout(loop, 1000);
-    this.timer.unref?.();
+    this.#schedule(1000);
   }
 
   stop() {
     clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  #schedule(ms) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(async () => {
+      await this.runOnce();
+      this.#schedule(this.intervalMs);
+    }, Math.max(0, ms));
+    this.timer.unref?.();
+  }
+
+  /**
+   * Changes how often the monitors are read. The next read moves to the last
+   * read plus the new interval (right away if that has passed).
+   * @returns true when the interval changed
+   */
+  setIntervalMs(ms) {
+    if (!Number.isFinite(ms) || ms <= 0 || ms === this.intervalMs) return false;
+    this.intervalMs = ms;
+    if (this.timer && !this.running) this.#schedule((this.lastRunEndAt ?? Date.now()) + ms - Date.now());
+    return true;
   }
 
   async runOnce() {
@@ -245,6 +264,7 @@ export class BleReader {
       // adapter: let systemd restart us, which starts bluetooth.service again.
       if (/ServiceUnknown|UnknownObject|ENOENT|ECONNREFUSED/.test(msg)) this.onBluezMissing(msg);
     } finally {
+      this.lastRunEndAt = Date.now();
       try {
         bz?.close();
       } catch {

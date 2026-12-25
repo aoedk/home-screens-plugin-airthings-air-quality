@@ -82,7 +82,7 @@ interface LiveData {
 }
 
 function useLiveDevices(): LiveData {
-  const { pollSeconds, staleMinutes, bluetoothUrl } = getSettings();
+  const { pollSeconds, staleMinutes, bluetoothUrl, bluetoothMinutes } = getSettings();
   const initial = lastSnapshot();
   const [state, setState] = React.useState<Pick<LiveData, 'devices' | 'lastOk' | 'error'>>({
     devices: initial?.devices ?? null,
@@ -93,7 +93,7 @@ function useLiveDevices(): LiveData {
 
   React.useEffect(() => {
     let cancelled = false;
-    const s = { pollSeconds, staleMinutes, bluetoothUrl };
+    const s = { pollSeconds, staleMinutes, bluetoothUrl, bluetoothMinutes };
     async function poll() {
       try {
         const snap = await getSnapshot(s, pollSeconds * 1000 - 250);
@@ -111,7 +111,7 @@ function useLiveDevices(): LiveData {
       cancelled = true;
       clearInterval(id);
     };
-  }, [pollSeconds, staleMinutes, bluetoothUrl]);
+  }, [pollSeconds, staleMinutes, bluetoothUrl, bluetoothMinutes]);
 
   // Keep "12 min ago" moving even if nothing else changes.
   React.useEffect(() => {
@@ -389,7 +389,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
   const prevKeys = React.useRef<string[]>([]);
   const outageSince = React.useRef<number | null>(null);
   const s = readSettings(settings);
-  const { pollSeconds, staleMinutes, bluetoothUrl } = s;
+  const { pollSeconds, staleMinutes, bluetoothUrl, bluetoothMinutes } = s;
 
   React.useEffect(() => {
     if (demandedKeys.length === 0) return;
@@ -398,7 +398,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
 
     async function poll() {
       try {
-        const snap = await getSnapshot({ pollSeconds, staleMinutes, bluetoothUrl }, pollSeconds * 1000 - 250);
+        const snap = await getSnapshot({ pollSeconds, staleMinutes, bluetoothUrl, bluetoothMinutes }, pollSeconds * 1000 - 250);
         if (cancelled) return;
         const values = computeState(snap.devices, Date.now(), staleMinutes, hostUnits());
         for (const key of demandedKeys) {
@@ -429,7 +429,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [demandedKeys, pollSeconds, staleMinutes, bluetoothUrl]);
+  }, [demandedKeys, pollSeconds, staleMinutes, bluetoothUrl, bluetoothMinutes]);
 
   React.useEffect(() => {
     const removed = prevKeys.current.filter((k) => !demandedKeys.includes(k));

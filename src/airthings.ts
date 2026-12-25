@@ -225,7 +225,12 @@ export interface PluginSettings {
   staleMinutes: number;
   /** Optional airthings-ble on the home network, e.g. http://192.168.1.20:8788. Empty = off. */
   bluetoothUrl: string;
+  /** How often airthings-ble reads the monitors, in minutes (5–240). Sent to it with every request. */
+  bluetoothMinutes: number;
 }
+
+export const DEFAULT_BLUETOOTH_MINUTES = 5;
+export const MAX_BLUETOOTH_MINUTES = 240;
 
 /** Accepts an http(s) base URL; anything else turns the Bluetooth source off. */
 export function cleanBluetoothUrl(v: unknown): string {
@@ -246,7 +251,11 @@ export function readSettings(raw: Record<string, unknown> | undefined | null): P
   const poll = Number.isFinite(pollRaw) && pollRaw > 0 ? Math.max(MIN_POLL_SECONDS, pollRaw) : DEFAULT_POLL_SECONDS;
   const staleRaw = Number(r.staleMinutes);
   const stale = Number.isFinite(staleRaw) && staleRaw > 0 ? staleRaw : DEFAULT_STALE_MINUTES;
-  return { pollSeconds: poll, staleMinutes: stale, bluetoothUrl: cleanBluetoothUrl(r.bluetoothUrl) };
+  const btRaw = Number(r.bluetoothMinutes);
+  const btMinutes = Number.isFinite(btRaw) && btRaw > 0
+    ? Math.min(MAX_BLUETOOTH_MINUTES, Math.max(DEFAULT_BLUETOOTH_MINUTES, Math.round(btRaw)))
+    : DEFAULT_BLUETOOTH_MINUTES;
+  return { pollSeconds: poll, staleMinutes: stale, bluetoothUrl: cleanBluetoothUrl(r.bluetoothUrl), bluetoothMinutes: btMinutes };
 }
 
 export function getSettings(): PluginSettings {
@@ -472,8 +481,10 @@ async function fetchCloud(settings: PluginSettings): Promise<CloudData> {
 
 // ─── Bluetooth (optional) ────────────────────────────────────────────────────
 
-/** Bluetooth readings older than this are ignored. */
-export const BLUETOOTH_MAX_AGE_MS = 20 * 60 * 1000;
+/** Bluetooth readings older than this are ignored: two missed reads plus a margin. */
+export function bluetoothMaxAgeMs(minutes: number): number {
+  return (2 * minutes + 10) * 60 * 1000;
+}
 
 interface BluetoothReading {
   serialNumber: string;
@@ -487,7 +498,7 @@ async function fetchBluetooth(settings: PluginSettings): Promise<BluetoothReadin
   if (!settings.bluetoothUrl || !sdk?.pluginFetch) return [];
   try {
     const res = await sdk.pluginFetch(PLUGIN_ID, {
-      url: settings.bluetoothUrl + '/v1/readings',
+      url: `${settings.bluetoothUrl}/v1/readings?interval=${settings.bluetoothMinutes * 60}`,
       method: 'GET',
       headers: { Accept: 'application/json' },
       cacheTtlMs: 30_000,
@@ -510,7 +521,7 @@ async function fetchBluetooth(settings: PluginSettings): Promise<BluetoothReadin
  * wins for a device when it is newer; readings Bluetooth cannot give (mold,
  * battery, …) keep their cloud value.
  */
-export function mergeBluetooth(cloud: CloudData, bt: BluetoothReading[], now: number, maxAgeMs = BLUETOOTH_MAX_AGE_MS): CloudData {
+export function mergeBluetooth(cloud: CloudData, bt: BluetoothReading[], now: number, maxAgeMs = bluetoothMaxAgeMs(DEFAULT_BLUETOOTH_MINUTES)): CloudData {
   const fresh = new Map<string, { at: number; r: BluetoothReading }>();
   for (const r of bt) {
     const at = toEpochMs(r.recorded);
@@ -551,7 +562,7 @@ async function doFetch(settings: PluginSettings): Promise<Snapshot> {
     if (!lastCloud || !bt.length || (e instanceof FetchError && e.kind === 'auth')) throw e;
     cloud = lastCloud;
   }
-  const merged = mergeBluetooth(cloud, await btPromise, Date.now());
+  const merged = mergeBluetooth(cloud, await btPromise, Date.now(), bluetoothMaxAgeMs(settings.bluetoothMinutes));
 
   let devices: Device[];
   try {

@@ -24,7 +24,7 @@ Radon from the Wave Plus is a short-term average (24 h), so it moves slowly anyw
 
 ### Optional: fresh readings over Bluetooth
 
-A Raspberry Pi within Bluetooth range of the monitors (about 10 m indoors) can read them itself with **airthings-ble**, a small service in the [`bluetooth/`](bluetooth) folder. Every 5 minutes it connects to each Wave Plus and Wave Mini in range (no pairing), reads the sensors and disconnects. The plugin lays these readings over the cloud's when they are newer; room names, mold risk, battery and monitors out of range still come from the cloud. If the cloud is down, the Bluetooth readings are still shown.
+A Raspberry Pi within Bluetooth range of the monitors (about 10 m indoors) can read them itself with **airthings-ble**, a small service in the [`bluetooth/`](bluetooth) folder. At a set interval (every 5 minutes by default) it connects to each Wave Plus and Wave Mini in range (no pairing), reads the sensors and disconnects. The plugin lays these readings over the cloud's when they are newer; room names, mold risk, battery and monitors out of range still come from the cloud. If the cloud is down, the Bluetooth readings are still shown.
 
 Over Bluetooth: Wave Plus gives radon, CO₂, VOC, temperature, humidity and pressure; Wave Mini gives VOC, temperature, humidity and pressure.
 
@@ -40,7 +40,7 @@ sudo ./install.sh
 curl -s http://127.0.0.1:8788/health   # after a minute: which monitors were read
 ```
 
-Then set **Bluetooth reader** in the plugin settings to `http://<pi-ip>:8788` (or `http://127.0.0.1:8788` if Home Screens runs on the same Pi). airthings-ble needs Node.js 18 or newer and nothing from npm. Home Screens' own installer and updater turn the Pi's `bluetooth.service` off; airthings-ble turns it on again each time it starts.
+Then set **Bluetooth reader** in the plugin settings to `http://<pi-ip>:8788` (or `http://127.0.0.1:8788` if Home Screens runs on the same Pi). **Bluetooth read interval** (5 minutes to 4 hours, default 5 minutes) sets how often the Pi reads the monitors; a longer interval saves the monitors' batteries. The plugin passes it to airthings-ble with every request. airthings-ble needs Node.js 18 or newer and nothing from npm. Home Screens' own installer and updater turn the Pi's `bluetooth.service` off; airthings-ble turns it on again each time it starts.
 
 ## 1. Create an Airthings API client
 
