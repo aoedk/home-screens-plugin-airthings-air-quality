@@ -1,12 +1,13 @@
 {
   "name": "hs-airthings-air-quality",
-  "version": "1.2.0",
-  "description": "Home Screens plugin: Airthings air quality (radon, CO₂, VOC, temperature, humidity)",
+  "version": "1.3.0",
+  "description": "Home Screens plugin: Airthings air quality (radon, CO\u2082, VOC, temperature, humidity)",
   "license": "MIT",
   "scripts": {
     "dev": "vite build && (vite build --watch & npx -y serve@latest . -l 5173 --cors --no-clipboard)",
     "build": "vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "vendor:dbus": "esbuild bluetooth/vendor/dbus-next.entry.js --bundle --platform=node --format=esm --target=node18 --external:usocket --external:x11 --minify --legal-comments=eof --banner:js=\"// dbus-next (MIT, github.com/dbusjs/node-dbus-next) bundled for airthings-ble. Rebuild: npm run vendor:dbus\nimport{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --outfile=bluetooth/vendor/dbus-next.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
@@ -15,6 +16,8 @@
     "react-dom": "^19.0.0",
     "typescript": "^5.7.0",
     "vite": "^6.0.0",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "dbus-next": "0.10.2",
+    "esbuild": "^0.25.0"
   }
 }

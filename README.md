@@ -22,6 +22,26 @@ Wave Plus and Wave Mini talk Bluetooth only. Without a hub, Airthings' cloud get
 
 Radon from the Wave Plus is a short-term average (24 h), so it moves slowly anyway.
 
+### Optional: fresh readings over Bluetooth
+
+A Raspberry Pi within Bluetooth range of the monitors (about 10 m indoors) can read them itself with **airthings-ble**, a small service in the [`bluetooth/`](bluetooth) folder. Every 5 minutes it connects to each Wave Plus and Wave Mini in range (no pairing), reads the sensors and disconnects. The plugin lays these readings over the cloud's when they are newer; room names, mold risk, battery and monitors out of range still come from the cloud. If the cloud is down, the Bluetooth readings are still shown.
+
+Over Bluetooth: Wave Plus gives radon, CO₂, VOC, temperature, humidity and pressure; Wave Mini gives VOC, temperature, humidity and pressure.
+
+The Pi's built-in Bluetooth shares its radio with Wi-Fi and drops connections while Wi-Fi is busy on 2.4 GHz. Use an ethernet cable and turn Wi-Fi off (`sudo nmcli radio wifi off`), or a USB Bluetooth adapter (then set `BLE_ADAPTER=hci1` in `/etc/airthings-ble.env`).
+
+```bash
+# from your computer
+scp -r bluetooth <user>@<pi>:~/airthings-ble
+
+# on the Pi
+cd ~/airthings-ble
+sudo ./install.sh
+curl -s http://127.0.0.1:8788/health   # after a minute: which monitors were read
+```
+
+Then set **Bluetooth reader** in the plugin settings to `http://<pi-ip>:8788` (or `http://127.0.0.1:8788` if Home Screens runs on the same Pi). airthings-ble needs Node.js 18 or newer and nothing from npm. Home Screens' own installer and updater turn the Pi's `bluetooth.service` off; airthings-ble turns it on again each time it starts.
+
 ## 1. Create an Airthings API client
 
 Go to https://consumer-api-doc.airthings.com/dashboard, sign in with your Airthings account, and create an API client. Copy the **Client ID** and **Client Secret**.
@@ -99,7 +119,8 @@ If readings cannot be fetched, `status` becomes `problem` and the other keys are
 
 ```bash
 npm ci
-npm test          # data layer and translations
+npm test          # data layer, translations and airthings-ble
+npm run vendor:dbus   # rebuild bluetooth/vendor/dbus-next.mjs
 npm run build     # dist/bundle.js
 npm run dev       # serve for the editor's Developer tab
 ```

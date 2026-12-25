@@ -20,6 +20,8 @@ import {
   FetchError,
   API_URL,
   SLOW_CACHE_MS,
+  mergeBluetooth,
+  cleanBluetoothUrl,
 } from './airthings';
 
 // Shapes follow the Airthings Consumer API (GET /devices and /sensors?unit=metric),
@@ -197,11 +199,18 @@ describe('selection and summary', () => {
   });
 
   it('reads settings with sane limits', () => {
-    expect(readSettings({})).toEqual({ pollSeconds: 300, staleMinutes: 180 });
-    expect(readSettings({ pollSeconds: 5, staleMinutes: 30 })).toEqual({
+    expect(readSettings({})).toEqual({ pollSeconds: 300, staleMinutes: 180, bluetoothUrl: '' });
+    expect(readSettings({ pollSeconds: 5, staleMinutes: 30, bluetoothUrl: ' http://192.168.6.44:8788/ ' })).toEqual({
       pollSeconds: 60,
       staleMinutes: 30,
+      bluetoothUrl: 'http://192.168.6.44:8788',
     });
+  });
+
+  it('accepts only an http(s) Bluetooth address', () => {
+    expect(cleanBluetoothUrl('ftp://x')).toBe('');
+    expect(cleanBluetoothUrl('192.168.6.44:8788')).toBe('');
+    expect(cleanBluetoothUrl('http://home-screens.local:8788')).toBe('http://home-screens.local:8788');
   });
 });
 
@@ -231,7 +240,7 @@ function airthings(opts: { url: string }): Response {
 
 describe('getSnapshot', () => {
   beforeEach(() => _resetCache());
-  const settings = { pollSeconds: 300, staleMinutes: 180 };
+  const settings = { pollSeconds: 300, staleMinutes: 180, bluetoothUrl: '' };
 
   it('asks Airthings for the account, the devices and every page of readings', async () => {
     const f = sdk(async (opts) => airthings(opts));
@@ -290,5 +299,68 @@ describe('getSnapshot', () => {
       expect(err).toBeInstanceOf(FetchError);
       expect((err as FetchError).kind, kind).toBe(kind);
     }
+  });
+});
+
+describe('Bluetooth source', () => {
+  beforeEach(() => _resetCache());
+  const BT = 'http://192.168.6.44:8788';
+  const settings = { pollSeconds: 300, staleMinutes: 180, bluetoothUrl: BT };
+  const fresh = () => new Date(Date.now() - 60_000).toISOString();
+
+  it('lays newer Bluetooth readings over the cloud and keeps what Bluetooth cannot read', () => {
+    const now = Date.parse('2026-12-11T13:00:00Z');
+    const out = mergeBluetooth(
+      { devices, sensors },
+      [
+        { serialNumber: '2920000002', recorded: '2026-12-11T12:58:00Z', sensors: [{ sensorType: 'voc', value: 55, unit: 'ppb' }] },
+        { serialNumber: '2930000001', recorded: '2026-12-11T12:30:00Z', sensors: [{ sensorType: 'co2', value: 999, unit: 'ppm' }] }, // older than cloud
+        { serialNumber: '2920000004', recorded: '2026-12-11T12:59:00Z', sensors: [{ sensorType: 'temp', value: 22, unit: 'c' }] }, // no cloud readings
+        { serialNumber: '2920000003', recorded: '2026-12-11T11:00:00Z', sensors: [{ sensorType: 'temp', value: 30, unit: 'c' }] }, // too old
+      ],
+      now,
+    );
+    const [plus, stue, sove, bad] = normalizeSnapshot(out);
+    expect(stue.readings.find((r) => r.type === 'voc')?.value).toBe(55);
+    expect(stue.readings.find((r) => r.type === 'mold')?.value).toBe(0);
+    expect(stue.recordedAt).toBe(Date.parse('2026-12-11T12:58:00Z'));
+    expect(stue.batteryPct).toBe(100);
+    expect(plus.readings.find((r) => r.type === 'co2')?.value).toBe(640);
+    expect(sove.readings.find((r) => r.type === 'temp')?.value).toBe(19);
+    expect(bad.readings).toHaveLength(1);
+  });
+
+  it('fetches the Bluetooth readings beside the cloud', async () => {
+    const f = sdk(async (opts) =>
+      opts.url === BT + '/v1/readings'
+        ? json({ readings: [{ serialNumber: '2920000003', recorded: fresh(), sensors: [{ sensorType: 'voc', value: 7, unit: 'ppb' }] }] })
+        : airthings(opts),
+    );
+    const snap = await getSnapshot(settings, 0);
+    expect(snap.devices.find((d) => d.name === 'Soveværelse')?.readings.find((r) => r.type === 'voc')?.value).toBe(7);
+    expect(f.mock.calls.some((c) => c[1].url === BT + '/v1/readings')).toBe(true);
+  });
+
+  it('ignores an unreachable Bluetooth source', async () => {
+    sdk(async (opts) => (opts.url.startsWith(BT) ? json({ error: 'Plugin proxy request failed' }, 500) : airthings(opts)));
+    const snap = await getSnapshot(settings, 0);
+    expect(snap.devices).toHaveLength(4);
+  });
+
+  it('shows Bluetooth readings on the last cloud answer while the cloud is down, but never hides a sign-in problem', async () => {
+    let cloudDown: Response | null = null;
+    sdk(async (opts) => {
+      if (opts.url === BT + '/v1/readings') {
+        return json({ readings: [{ serialNumber: '2920000002', recorded: fresh(), sensors: [{ sensorType: 'voc', value: 11, unit: 'ppb' }] }] });
+      }
+      return cloudDown ? cloudDown.clone() : airthings(opts);
+    });
+    await getSnapshot(settings, 0);
+    cloudDown = json({ message: 'Internal error' }, 502);
+    const snap = await getSnapshot(settings, 0);
+    expect(snap.devices.find((d) => d.name === 'Stue')?.readings.find((r) => r.type === 'voc')?.value).toBe(11);
+    cloudDown = json({ error: 'auth_expired', message: 'expired' }, 401);
+    const err = await getSnapshot(settings, 0).catch((e) => e);
+    expect((err as FetchError).kind).toBe('auth');
   });
 });
